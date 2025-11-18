@@ -5,7 +5,7 @@ from typing import Dict, Iterator, List, Literal, Optional, Tuple, Union
 from qwen_agent.llm.schema import Message
 from qwen_agent.utils.utils import build_text_completion_prompt
 from openai import OpenAI, APIError, APIConnectionError, APITimeoutError
-from transformers import AutoTokenizer 
+from transformers import AutoTokenizer
 from datetime import datetime
 from qwen_agent.agents.fncall_agent import FnCallAgent
 from qwen_agent.llm import BaseChatModel
@@ -22,6 +22,16 @@ from tool_scholar import *
 from tool_python import *
 from tool_search import *
 from tool_visit import *
+
+# Security modules
+from security import (
+    SecurityError,
+    ResponseSanitizer,
+    URLValidator,
+    PathValidator,
+    RateLimiter,
+    AuditLogger,
+)
 
 OBS_START = '<tool_response>'
 OBS_END = '\n</tool_response>'
@@ -52,6 +62,22 @@ class MultiTurnReactAgent(FnCallAgent):
 
         self.llm_generate_cfg = llm["generate_cfg"]
         self.llm_local_path = llm["model"]
+
+        # Initialize security components
+        self.path_validator = PathValidator([
+            './eval_data',
+            '/tmp/deepresearch',
+            os.path.abspath('./eval_data'),
+        ])
+        self.rate_limiter = RateLimiter(
+            requests_per_minute=60,
+            burst=10,
+            block_duration=60
+        )
+        self.audit = AuditLogger(log_to_stdout=False)
+
+        # Query ID for rate limiting and audit
+        self.query_id = 'default'
 
     def sanity_check_output(self, content):
         return "<think>" in content and "</think>" in content
@@ -121,14 +147,22 @@ class MultiTurnReactAgent(FnCallAgent):
         self.model=model
         try:
             question = data['item']['question']
-        except: 
-            raw_msg = data['item']['messages'][1]["content"] 
-            question = raw_msg.split("User:")[1].strip() if "User:" in raw_msg else raw_msg 
+        except:
+            raw_msg = data['item']['messages'][1]["content"]
+            question = raw_msg.split("User:")[1].strip() if "User:" in raw_msg else raw_msg
 
         start_time = time.time()
         planning_port = data['planning_port']
         answer = data['item']['answer']
         self.user_prompt = question
+
+        # Set query_id for security tracking (use hash of question as unique ID)
+        self.query_id = str(hash(question + str(start_time)))[:16]
+
+        # Log session start
+        self.audit.log('session_start', {
+            'question_preview': question[:200] if len(question) > 200 else question,
+        }, user_id=self.query_id)
         system_prompt = SYSTEM_PROMPT
         cur_date = today_date()
         system_prompt = system_prompt + str(cur_date)
@@ -226,22 +260,129 @@ class MultiTurnReactAgent(FnCallAgent):
         return result
 
     def custom_call_tool(self, tool_name: str, tool_args: dict, **kwargs):
-        if tool_name in TOOL_MAP:
-            tool_args["params"] = tool_args
-            if "python" in tool_name.lower():
-                result = TOOL_MAP['PythonInterpreter'].call(tool_args)
-            elif tool_name == "parse_file":
-                params = {"files": tool_args["files"]}
-                
-                raw_result = asyncio.run(TOOL_MAP[tool_name].call(params, file_root_path="./eval_data/file_corpus"))
-                result = raw_result
+        start_time = time.time()
 
-                if not isinstance(raw_result, str):
-                    result = str(raw_result)
+        try:
+            # Rate limiting check
+            try:
+                self.rate_limiter.allow(self.query_id)
+            except SecurityError as e:
+                self.audit.log_security_event(
+                    'rate_limit_exceeded',
+                    str(e),
+                    severity='warning',
+                    user_id=self.query_id
+                )
+                return f"Error: {str(e)}"
+
+            # URL validation for visit tool
+            if tool_name == 'visit':
+                urls = tool_args.get('url', [])
+                if isinstance(urls, str):
+                    urls = [urls]
+                for url in urls:
+                    try:
+                        if not URLValidator.validate(url):
+                            self.audit.log_url_access(
+                                url, self.query_id, allowed=False, reason='validation_failed'
+                            )
+                            return f"Error: URL not allowed: {url}"
+                    except SecurityError as e:
+                        self.audit.log_url_access(
+                            url, self.query_id, allowed=False, reason=str(e)
+                        )
+                        self.audit.log_security_event(
+                            'ssrf_attempt',
+                            f"Blocked URL: {url} - {str(e)}",
+                            severity='warning',
+                            user_id=self.query_id
+                        )
+                        return f"Error: {str(e)}"
+                    self.audit.log_url_access(url, self.query_id, allowed=True)
+
+            # Path validation for file parser
+            if tool_name == 'parse_file':
+                for file_path in tool_args.get('files', []):
+                    try:
+                        if not self.path_validator.validate(file_path):
+                            self.audit.log_file_access(
+                                file_path, 'read', self.query_id,
+                                success=False, error='path_not_allowed'
+                            )
+                            return f"Error: Path not allowed: {file_path}"
+                    except SecurityError as e:
+                        self.audit.log_file_access(
+                            file_path, 'read', self.query_id,
+                            success=False, error=str(e)
+                        )
+                        self.audit.log_security_event(
+                            'path_traversal_attempt',
+                            f"Blocked path: {file_path} - {str(e)}",
+                            severity='warning',
+                            user_id=self.query_id
+                        )
+                        return f"Error: {str(e)}"
+
+            # Execute the tool
+            if tool_name in TOOL_MAP:
+                tool_args["params"] = tool_args
+                if "python" in tool_name.lower():
+                    result = TOOL_MAP['PythonInterpreter'].call(tool_args)
+                elif tool_name == "parse_file":
+                    params = {"files": tool_args["files"]}
+
+                    raw_result = asyncio.run(TOOL_MAP[tool_name].call(params, file_root_path="./eval_data/file_corpus"))
+                    result = raw_result
+
+                    if not isinstance(raw_result, str):
+                        result = str(raw_result)
+
+                    # Log successful file access
+                    for file_path in tool_args.get('files', []):
+                        self.audit.log_file_access(
+                            file_path, 'read', self.query_id, success=True
+                        )
+                else:
+                    raw_result = TOOL_MAP[tool_name].call(tool_args, **kwargs)
+                    result = raw_result
+
+                # Sanitize response to prevent prompt injection
+                if isinstance(result, str):
+                    original_result = result
+                    result = ResponseSanitizer.sanitize(result)
+
+                    # Log if sanitization removed content
+                    if result != original_result:
+                        self.audit.log_sanitization(
+                            'tool_response',
+                            ['content_removed'],
+                            user_id=self.query_id
+                        )
+
+                # Calculate duration and log tool call
+                duration_ms = (time.time() - start_time) * 1000
+                self.audit.log_tool_call(
+                    tool_name,
+                    tool_args,
+                    str(result)[:200] if result else '',
+                    self.query_id,
+                    duration_ms=duration_ms,
+                    success=True
+                )
+
+                return result
             else:
-                raw_result = TOOL_MAP[tool_name].call(tool_args, **kwargs)
-                result = raw_result
-            return result
+                return f"Error: Tool {tool_name} not found"
 
-        else:
-            return f"Error: Tool {tool_name} not found"
+        except Exception as e:
+            # Log unexpected errors
+            duration_ms = (time.time() - start_time) * 1000
+            self.audit.log_tool_call(
+                tool_name,
+                tool_args,
+                str(e),
+                self.query_id,
+                duration_ms=duration_ms,
+                success=False
+            )
+            return f"Error: {str(e)}"
