@@ -9,13 +9,7 @@ import os
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-
-# Array of sandbox fusion endpoints
-SANDBOX_FUSION_ENDPOINTS = []
-
-# Fallback to single endpoint if environment variable exists
-if 'SANDBOX_FUSION_ENDPOINT' in os.environ:
-    SANDBOX_FUSION_ENDPOINTS = os.environ['SANDBOX_FUSION_ENDPOINT'].split(',')
+from config import get_config
 
 
 @register_tool('PythonInterpreter', allow_overwrite=True)
@@ -36,7 +30,7 @@ class PythonInterpreter(BaseToolWithFileAccess):
 
     def __init__(self, cfg: Optional[Dict] = None):
         super().__init__(cfg)
-        # self.summary_mapping = SummaryMapping()
+        self.config = get_config()
     
     @property
     def args_format(self) -> str:
@@ -62,15 +56,19 @@ class PythonInterpreter(BaseToolWithFileAccess):
             'parameters': self.parameters,
         }
 
-    def call(self, params, files= None, timeout = 50, **kwargs) -> str:
+    def call(self, params, files=None, timeout=None, **kwargs) -> str:
         try:
-            code=params
+            if timeout is None:
+                timeout = self.config.tools.python.timeout
+            code = params
             last_error = None
-            for attempt in range(8):
+            max_attempts = self.config.tools.python.max_attempts
+            endpoints = self.config.tools.python.sandbox_fusion_endpoints
+            for attempt in range(max_attempts):
                 try:
                     # Randomly sample an endpoint for each attempt
-                    endpoint = random.choice(SANDBOX_FUSION_ENDPOINTS)
-                    print(f"Attempt {attempt + 1}/5 using endpoint: {endpoint}")
+                    endpoint = random.choice(endpoints)
+                    print(f"Attempt {attempt + 1}/{max_attempts} using endpoint: {endpoint}")
                     
                     code_result = run_code(RunCodeRequest(code=code, language='python', run_timeout=timeout), max_attempts=1, client_timeout=timeout, endpoint=endpoint)
                     print("[Python] Code Result", code_result)
@@ -88,14 +86,16 @@ class PythonInterpreter(BaseToolWithFileAccess):
                 except Timeout as e:
                     last_error = f'[Python Interpreter Error] TimeoutError: Execution timed out on endpoint {endpoint}.'
                     print(f"Timeout on attempt {attempt + 1}: {last_error}")
-                    if attempt == 4:  # Last attempt
+                    final_check = self.config.tools.python.final_check_attempts
+                    if attempt == final_check:  # Last attempt
                         return last_error
                     continue
-                
+
                 except Exception as e:
                     last_error = f'[Python Interpreter Error]: {str(e)} on endpoint {endpoint}'
                     print(f"Error on attempt {attempt + 1}: {last_error}")
-                    if attempt == 4:  # Last attempt
+                    final_check = self.config.tools.python.final_check_attempts
+                    if attempt == final_check:  # Last attempt
                         return last_error
                     continue
 

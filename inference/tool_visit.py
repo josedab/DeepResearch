@@ -6,18 +6,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Union
 import requests
 from qwen_agent.tools.base import BaseTool, register_tool
-from prompt import EXTRACTOR_PROMPT 
+from prompt import EXTRACTOR_PROMPT
 from openai import OpenAI
 import random
 from urllib.parse import urlparse, unquote
-import time 
+import time
 from transformers import AutoTokenizer
 import tiktoken
-
-VISIT_SERVER_TIMEOUT = int(os.getenv("VISIT_SERVER_TIMEOUT", 200))
-WEBCONTENT_MAXLENGTH = int(os.getenv("WEBCONTENT_MAXLENGTH", 150000))
-
-JINA_API_KEYS = os.getenv("JINA_API_KEYS", "")
+from config import get_config
 
 
 @staticmethod
@@ -60,6 +56,10 @@ class Visit(BaseTool):
         },
         "required": ["url", "goal"]
     }
+
+    def __init__(self, cfg=None):
+        super().__init__(cfg)
+        self.config = get_config()
     # The `call` method is the main function of the tool.
     def call(self, params: Union[str, dict], **kwargs) -> str:
         try:
@@ -80,8 +80,8 @@ class Visit(BaseTool):
             response = []
             assert isinstance(url, List)
             start_time = time.time()
-            for u in url: 
-                if time.time() - start_time > 900:
+            for u in url:
+                if time.time() - start_time > self.config.tools.visit.multiple_url_timeout:
                     cur_response = "The useful information in {url} for user goal {goal} as follows: \n\n".format(url=url, goal=goal)
                     cur_response += "Evidence in page: \n" + "The provided webpage content could not be accessed. Please check the URL or file format." + "\n\n"
                     cur_response += "Summary: \n" + "The webpage content could not be processed, and therefore, no information is available." + "\n\n"
@@ -97,9 +97,9 @@ class Visit(BaseTool):
         return response.strip()
         
     def call_server(self, msgs, max_retries=2):
-        api_key = os.environ.get("API_KEY")
-        url_llm = os.environ.get("API_BASE")
-        model_name = os.environ.get("SUMMARY_MODEL_NAME", "")
+        api_key = self.config.api.api_key
+        url_llm = self.config.api.api_base
+        model_name = self.config.tools.summary_model_name
         client = OpenAI(
             api_key=api_key,
             base_url=url_llm,
@@ -145,7 +145,7 @@ class Visit(BaseTool):
         
         for attempt in range(max_retries):
             headers = {
-                "Authorization": f"Bearer {JINA_API_KEYS}",
+                "Authorization": f"Bearer {self.config.tools.jina_api_keys}",
             }
             try:
                 response = requests.get(
@@ -189,26 +189,26 @@ class Visit(BaseTool):
         """
    
         summary_page_func = self.call_server
-        max_retries = int(os.getenv('VISIT_SERVER_MAX_RETRIES', 1))
+        max_retries = self.config.tools.visit.max_retries
 
         content = self.html_readpage_jina(url)
 
         if content and not content.startswith("[visit] Failed to read page.") and content != "[visit] Empty content." and not content.startswith("[document_parser]"):
-            content = truncate_to_tokens(content, max_tokens=95000)
+            content = truncate_to_tokens(content, max_tokens=self.config.tools.visit.max_tokens)
             messages = [{"role":"user","content": EXTRACTOR_PROMPT.format(webpage_content=content, goal=goal)}]
             parse_retry_times = 0
             raw = summary_page_func(messages, max_retries=max_retries)
-            summary_retries = 3
+            summary_retries = self.config.tools.visit.summary_retries
             while len(raw) < 10 and summary_retries >= 0:
-                truncate_length = int(0.7 * len(content)) if summary_retries > 0 else 25000
+                truncate_length = int(self.config.tools.visit.truncate_ratio * len(content)) if summary_retries > 0 else self.config.tools.visit.fallback_truncate_length
                 status_msg = (
-                    f"[visit] Summary url[{url}] " 
-                    f"attempt {3 - summary_retries + 1}/3, "
+                    f"[visit] Summary url[{url}] "
+                    f"attempt {self.config.tools.visit.summary_retries - summary_retries + 1}/{self.config.tools.visit.summary_retries}, "
                     f"content length: {len(content)}, "
                     f"truncating to {truncate_length} chars"
                 ) if summary_retries > 0 else (
-                    f"[visit] Summary url[{url}] failed after 3 attempts, "
-                    f"final truncation to 25000 chars"
+                    f"[visit] Summary url[{url}] failed after {self.config.tools.visit.summary_retries} attempts, "
+                    f"final truncation to {self.config.tools.visit.fallback_truncate_length} chars"
                 )
                 print(status_msg)
                 content = content[:truncate_length]
@@ -220,10 +220,10 @@ class Visit(BaseTool):
                 raw = summary_page_func(messages, max_retries=max_retries)
                 summary_retries -= 1
 
-            parse_retry_times = 2
+            parse_retry_times = self.config.tools.visit.parse_retry_times
             if isinstance(raw, str):
                 raw = raw.replace("```json", "").replace("```", "").strip()
-            while parse_retry_times < 3:
+            while parse_retry_times < self.config.tools.visit.parse_retry_times + 1:
                 try:
                     raw = json.loads(raw)
                     break
@@ -231,7 +231,7 @@ class Visit(BaseTool):
                     raw = summary_page_func(messages, max_retries=max_retries)
                     parse_retry_times += 1
             
-            if parse_retry_times >= 3:
+            if parse_retry_times >= self.config.tools.visit.parse_retry_times + 1:
                 useful_information = "The useful information in {url} for user goal {goal} as follows: \n\n".format(url=url, goal=goal)
                 useful_information += "Evidence in page: \n" + "The provided webpage content could not be accessed. Please check the URL or file format." + "\n\n"
                 useful_information += "Summary: \n" + "The webpage content could not be processed, and therefore, no information is available." + "\n\n"

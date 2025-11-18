@@ -29,10 +29,11 @@ from qwen_agent.tools import BaseTool
 from qwen_agent.log import logger
 from qwen_agent.utils.tokenization_qwen import count_tokens, tokenizer
 from qwen_agent.settings import DEFAULT_WORKSPACE, DEFAULT_MAX_INPUT_TOKENS
+from config import get_config
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(os.path.dirname(current_dir)) 
-sys.path.append('../../')  
+sys.path.append(os.path.dirname(current_dir))
+sys.path.append('../../')
 
 from file_tools.file_parser import SingleFileParser, compress
 from file_tools.video_agent import VideoAgent
@@ -109,6 +110,10 @@ class FileParser(BaseTool):
         }
     ]
 
+    def __init__(self, cfg=None):
+        super().__init__(cfg)
+        self.config = get_config()
+
     async def call(self, params, file_root_path):
         file_name = params["files"]
         outputs = []
@@ -124,7 +129,8 @@ class FileParser(BaseTool):
         if len(file_path):
             params = {'files': file_path}
             response = await file_parser(params)
-            response = response[:30000]
+            max_response_length = self.config.tools.file.max_response_length
+            response = response[:max_response_length]
 
             parsed_file_content = ' '.join(response)
             outputs.extend([f'File token number: {len(parsed_file_content.split())}\nFile content:\n']+response)

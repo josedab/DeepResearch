@@ -5,7 +5,7 @@ from typing import Dict, Iterator, List, Literal, Optional, Tuple, Union
 from qwen_agent.llm.schema import Message
 from qwen_agent.utils.utils import build_text_completion_prompt
 from openai import OpenAI, APIError, APIConnectionError, APITimeoutError
-from transformers import AutoTokenizer 
+from transformers import AutoTokenizer
 from datetime import datetime
 from qwen_agent.agents.fncall_agent import FnCallAgent
 from qwen_agent.llm import BaseChatModel
@@ -22,11 +22,10 @@ from tool_scholar import *
 from tool_python import *
 from tool_search import *
 from tool_visit import *
+from config import get_config
 
 OBS_START = '<tool_response>'
 OBS_END = '\n</tool_response>'
-
-MAX_LLM_CALL_PER_RUN = int(os.getenv('MAX_LLM_CALL_PER_RUN', 100))
 
 TOOL_CLASS = [
     FileParser(),
@@ -52,6 +51,7 @@ class MultiTurnReactAgent(FnCallAgent):
 
         self.llm_generate_cfg = llm["generate_cfg"]
         self.llm_local_path = llm["model"]
+        self.config = get_config()
 
     def sanity_check_output(self, content):
         return "<think>" in content and "</think>" in content
@@ -67,7 +67,8 @@ class MultiTurnReactAgent(FnCallAgent):
             timeout=600.0,
         )
 
-        base_sleep_time = 1 
+        base_sleep_time = self.config.agent.base_sleep_time
+        max_sleep_time = self.config.agent.max_sleep_time
         for attempt in range(max_tries):
             try:
                 print(f"--- Attempting to call the service, try {attempt + 1}/{max_tries} ---")
@@ -75,11 +76,11 @@ class MultiTurnReactAgent(FnCallAgent):
                     model=self.model,
                     messages=msgs,
                     stop=["\n<tool_response>", "<tool_response>"],
-                    temperature=self.llm_generate_cfg.get('temperature', 0.6),
-                    top_p=self.llm_generate_cfg.get('top_p', 0.95),
+                    temperature=self.llm_generate_cfg.get('temperature', self.config.llm.temperature),
+                    top_p=self.llm_generate_cfg.get('top_p', self.config.llm.top_p),
                     logprobs=True,
-                    max_tokens=10000,
-                    presence_penalty=self.llm_generate_cfg.get('presence_penalty', 1.1)
+                    max_tokens=self.config.llm.max_tokens_per_response,
+                    presence_penalty=self.llm_generate_cfg.get('presence_penalty', self.config.llm.presence_penalty)
                 )
                 content = chat_response.choices[0].message.content
 
@@ -100,8 +101,8 @@ class MultiTurnReactAgent(FnCallAgent):
 
             if attempt < max_tries - 1:
                 sleep_time = base_sleep_time * (2 ** attempt) + random.uniform(0, 1)
-                sleep_time = min(sleep_time, 30) 
-                
+                sleep_time = min(sleep_time, max_sleep_time)
+
                 print(f"Retrying in {sleep_time:.2f} seconds...")
                 time.sleep(sleep_time)
             else:
@@ -133,13 +134,14 @@ class MultiTurnReactAgent(FnCallAgent):
         cur_date = today_date()
         system_prompt = system_prompt + str(cur_date)
         messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": question}]
-        num_llm_calls_available = MAX_LLM_CALL_PER_RUN
+        num_llm_calls_available = self.config.agent.max_llm_calls_per_run
+        timeout_seconds = self.config.agent.timeout_minutes * 60
         round = 0
         while num_llm_calls_available > 0:
             # Check whether time is reached
-            if time.time() - start_time > 150 * 60:  # 150 minutes in seconds
-                prediction = 'No answer found after 2h30mins'
-                termination = 'No answer found after 2h30mins'
+            if time.time() - start_time > timeout_seconds:
+                prediction = f'No answer found after {self.config.agent.timeout_minutes} minutes'
+                termination = f'No answer found after {self.config.agent.timeout_minutes} minutes'
                 result = {
                     "question": question,
                     "answer": answer,
@@ -183,7 +185,7 @@ class MultiTurnReactAgent(FnCallAgent):
             if num_llm_calls_available <= 0 and '<answer>' not in content:
                 messages[-1]['content'] = 'Sorry, the number of llm calls exceeds the limit.'
 
-            max_tokens = 110 * 1024
+            max_tokens = self.config.agent.max_context_tokens
             token_count = self.count_tokens(messages)
             print(f"round: {round}, token count: {token_count}")
 

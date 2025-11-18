@@ -1,13 +1,11 @@
 import os
 import json
 import requests
-from typing import Union, List
+from typing import Union, List, Optional
 from qwen_agent.tools.base import BaseTool, register_tool
 from concurrent.futures import ThreadPoolExecutor
 import http.client
-
-
-SERPER_KEY=os.environ.get('SERPER_KEY_ID')
+from config import get_config
 
 
 @register_tool("google_scholar", allow_overwrite=True)
@@ -27,23 +25,28 @@ class Scholar(BaseTool):
         "required": ["query"],
     }
 
+    def __init__(self, cfg: Optional[dict] = None):
+        super().__init__(cfg)
+        self.config = get_config()
+
     def google_scholar_with_serp(self, query: str):
         conn = http.client.HTTPSConnection("google.serper.dev")
         payload = json.dumps({
         "q": query,
         })
         headers = {
-        'X-API-KEY': SERPER_KEY,
+        'X-API-KEY': self.config.tools.search.serper_api_key,
         'Content-Type': 'application/json'
         }
-        for i in range(5):
+        retry_attempts = self.config.tools.search.retry_attempts
+        for i in range(retry_attempts):
             try:
                 conn.request("POST", "/scholar", payload, headers)
                 res = conn.getresponse()
                 break
             except Exception as e:
                 print(e)
-                if i == 4:
+                if i == retry_attempts - 1:
                     return f"Google Scholar Timeout, return None, Please try again later."
                 continue
         
@@ -103,8 +106,7 @@ class Scholar(BaseTool):
             response = self.google_scholar_with_serp(query)
         else:
             assert isinstance(query, List)
-            with ThreadPoolExecutor(max_workers=3) as executor:
-
+            with ThreadPoolExecutor(max_workers=self.config.tools.search.scholar_max_workers) as executor:
                 response = list(executor.map(self.google_scholar_with_serp, query))
             response = "\n=======\n".join(response)
         return response

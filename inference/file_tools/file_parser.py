@@ -19,22 +19,47 @@ from qwen_agent.log import logger
 from qwen_agent.settings import DEFAULT_WORKSPACE, DEFAULT_MAX_INPUT_TOKENS
 from qwen_agent.tools.base import BaseTool, register_tool
 from qwen_agent.tools.storage import KeyNotExistsError, Storage
-from file_tools.utils import (get_file_type, hash_sha256, is_http_url, get_basename_from_url, 
+from file_tools.utils import (get_file_type, hash_sha256, is_http_url, get_basename_from_url,
                                   sanitize_chrome_file_path, save_url_to_local_work_dir)
 from qwen_agent.utils.tokenization_qwen import count_tokens, tokenizer
 from file_tools.idp import IDP
 
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import get_config
+
 # Configuration constants
 PARSER_SUPPORTED_FILE_TYPES = ['pdf', 'docx', 'pptx', 'txt', 'html', 'csv', 'tsv', 'xlsx', 'xls', 'doc', 'zip', '.mp4', '.mov', '.mkv', '.webm', '.mp3', '.wav']
-def str_to_bool(value):
-    """Convert string to boolean, handling common true/false representations"""
-    if isinstance(value, bool):
-        return value
-    return str(value).lower() in ('true', '1', 'yes', 'on')
-USE_IDP = str_to_bool(os.getenv("USE_IDP", "True"))
-IDP_TIMEOUT = 150000
 ENABLE_CSI = False
 PARAGRAPH_SPLIT_SYMBOL = '\n'
+
+def _get_use_idp():
+    """Get USE_IDP from config."""
+    try:
+        config = get_config()
+        return config.tools.file.use_idp
+    except Exception:
+        return True
+
+def _get_idp_config():
+    """Get IDP configuration values."""
+    try:
+        config = get_config()
+        return {
+            'max_retries': config.tools.file.idp_max_retries,
+            'sleep_interval': config.tools.file.idp_sleep_interval,
+            'sample_rows': config.tools.file.sample_rows,
+            'csv_dtype_rows': config.tools.file.csv_dtype_rows,
+            'chunk_size': config.tools.file.chunk_size,
+        }
+    except Exception:
+        return {
+            'max_retries': 10,
+            'sleep_interval': 10,
+            'sample_rows': 3,
+            'csv_dtype_rows': 100,
+            'chunk_size': 1048576,
+        }
 
 
 class CustomJSONEncoder(json.JSONEncoder):
@@ -55,16 +80,17 @@ class FileParserError(Exception):
 
 def parse_file_by_idp(file_path: str = None, file_url: str = None) -> List[dict]:
     idp = IDP()
+    idp_config = _get_idp_config()
     try:
         fid = idp.file_submit_with_url(file_url) if file_url else idp.file_submit_with_path(file_path)
         if not fid:
             return []
 
-        for _ in range(10):  
+        for _ in range(idp_config['max_retries']):
             result, status = idp.file_parser_query(fid)
             if status == 'success':
                 return process_idp_result(result)
-            time.sleep(10)
+            time.sleep(idp_config['sleep_interval'])
 
         logger.error("IDP parsing timeout")
         return []
@@ -311,13 +337,15 @@ def postprocess_page_content(page_content: list) -> list:
 
 def extract_xls_schema(file_path: str) -> Dict[str, Any]:
     xls = pd.ExcelFile(file_path)
+    idp_config = _get_idp_config()
+    sample_rows = idp_config['sample_rows']
     schema = {
         "sheets": [],
         "n_sheets": len(xls.sheet_names)
     }
 
     for sheet_name in xls.sheet_names:
-        df = xls.parse(sheet_name, nrows=3)  # 读取前3行
+        df = xls.parse(sheet_name, nrows=sample_rows)
 
         dtype_mapping = {
             'object': 'string',
@@ -326,7 +354,7 @@ def extract_xls_schema(file_path: str) -> Dict[str, Any]:
         }
         dtypes = df.dtypes.astype(str).replace(dtype_mapping).to_dict()
 
-        sample_df = df.head(3).copy()
+        sample_df = df.head(sample_rows).copy()
         for col in sample_df.columns:
             if is_datetime64_any_dtype(sample_df[col]):
                 sample_df[col] = sample_df[col].dt.strftime('%Y-%m-%dT%H:%M:%S')
@@ -343,8 +371,9 @@ def extract_xls_schema(file_path: str) -> Dict[str, Any]:
 
 
 def extract_csv_schema(file_path: str) -> Dict[str, Any]:
-    df_dtype = pd.read_csv(file_path, nrows=100)  
-    df_sample = pd.read_csv(file_path, nrows=3) 
+    idp_config = _get_idp_config()
+    df_dtype = pd.read_csv(file_path, nrows=idp_config['csv_dtype_rows'])
+    df_sample = pd.read_csv(file_path, nrows=idp_config['sample_rows'])
 
     return {
         "columns": df_dtype.columns.tolist(),
@@ -355,12 +384,13 @@ def extract_csv_schema(file_path: str) -> Dict[str, Any]:
 
 
 def _estimate_total_rows(file_path) -> int:
+    idp_config = _get_idp_config()
     with open(file_path, 'rb') as f:
         line_count = 0
-        chunk_size = 1024 * 1024  
+        chunk_size = idp_config['chunk_size']
         while chunk := f.read(chunk_size):
             line_count += chunk.count(b'\n')
-    return line_count - 1  
+    return line_count - 1
 
 
 def parse_tabular_file(file_path: str, **kwargs) -> List[dict]:
@@ -524,7 +554,7 @@ class SingleFileParser(BaseTool):
             file_type = get_basename_from_url(file_path).split('.')[-1].lower()
 
         try:
-            if USE_IDP and file_type in idp_types:
+            if _get_use_idp() and file_type in idp_types:
                 try:
                     results = parse_file_by_idp(file_path=file_path)
                 except Exception as e:

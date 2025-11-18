@@ -7,19 +7,23 @@ from tqdm import tqdm
 import threading
 from datetime import datetime
 from react_agent import MultiTurnReactAgent
+from config import get_config
 import time
 import math
 
 if __name__ == "__main__":
+    # Load config to get default values
+    config = get_config()
+
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", type=str, default="")
+    parser.add_argument("--model", type=str, default=config.llm.model_path)
     parser.add_argument("--output", type=str, default="")
     parser.add_argument("--dataset", type=str, default="gaia")
-    parser.add_argument("--temperature", type=float, default=0.6)
-    parser.add_argument("--top_p", type=float, default=0.95)
-    parser.add_argument("--presence_penalty", type=float, default=1.1)
-    parser.add_argument("--max_workers", type=int, default=20)
-    parser.add_argument("--roll_out_count", type=int, default=3)
+    parser.add_argument("--temperature", type=float, default=config.llm.temperature)
+    parser.add_argument("--top_p", type=float, default=config.llm.top_p)
+    parser.add_argument("--presence_penalty", type=float, default=config.llm.presence_penalty)
+    parser.add_argument("--max_workers", type=int, default=config.inference.max_workers)
+    parser.add_argument("--roll_out_count", type=int, default=config.inference.rollout_count)
     parser.add_argument("--total_splits", type=int, default=1)
     parser.add_argument("--worker_split", type=int, default=1)
     args = parser.parse_args()
@@ -109,8 +113,8 @@ if __name__ == "__main__":
 
     tasks_to_run_all = []
     per_rollout_task_counts = {i: 0 for i in range(1, roll_out_count + 1)}
-    # Define ports
-    planning_ports = [6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008]
+    # Define ports from config
+    planning_ports = config.inference.planning_ports
     # Round-robin state
     planning_rr_idx = 0
     summary_rr_idx = 0
@@ -155,8 +159,8 @@ if __name__ == "__main__":
         llm_cfg = {
             'model': model,
             'generate_cfg': {
-                'max_input_tokens': 320000,
-                'max_retries': 10,
+                'max_input_tokens': config.llm.max_input_tokens,
+                'max_retries': config.agent.max_retries,
                 'temperature': args.temperature,
                 'top_p': args.top_p,
                 'presence_penalty': args.presence_penalty

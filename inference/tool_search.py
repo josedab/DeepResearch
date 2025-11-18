@@ -10,9 +10,7 @@ import http.client
 import json
 
 import os
-
-
-SERPER_KEY=os.environ.get('SERPER_KEY_ID')
+from config import get_config
 
 
 @register_tool("search", allow_overwrite=True)
@@ -35,6 +33,8 @@ class Search(BaseTool):
 
     def __init__(self, cfg: Optional[dict] = None):
         super().__init__(cfg)
+        self.config = get_config()
+
     def google_search_with_serp(self, query: str):
         def contains_chinese_basic(text: str) -> bool:
             return any('\u4E00' <= char <= '\u9FFF' for char in text)
@@ -55,19 +55,19 @@ class Search(BaseTool):
                 "hl": "en"
             })
         headers = {
-                'X-API-KEY': SERPER_KEY,
+                'X-API-KEY': self.config.tools.search.serper_api_key,
                 'Content-Type': 'application/json'
             }
-        
-        
-        for i in range(5):
+
+        retry_attempts = self.config.tools.search.retry_attempts
+        for i in range(retry_attempts):
             try:
                 conn.request("POST", "/search", payload, headers)
                 res = conn.getresponse()
                 break
             except Exception as e:
                 print(e)
-                if i == 4:
+                if i == retry_attempts - 1:
                     return f"Google search Timeout, return None, Please try again later."
                 continue
     
