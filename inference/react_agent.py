@@ -1,3 +1,22 @@
+"""Multi-turn ReAct Agent for DeepResearch.
+
+This module implements the core agent for multi-turn information seeking using
+the ReAct (Reasoning + Acting) paradigm. The agent coordinates LLM calls and
+tool execution to answer complex questions through iterative research.
+
+Example:
+    >>> from react_agent import MultiTurnReactAgent
+    >>> llm_cfg = {
+    ...     'model': '/path/to/model',
+    ...     'generate_cfg': {'temperature': 0.85}
+    ... }
+    >>> agent = MultiTurnReactAgent(llm=llm_cfg)
+    >>> result = agent._run(
+    ...     {'item': {'question': 'What is Python?', 'answer': ''}},
+    ...     model='deepresearch-30b'
+    ... )
+"""
+
 import json
 import json5
 import os
@@ -5,7 +24,7 @@ from typing import Dict, Iterator, List, Literal, Optional, Tuple, Union
 from qwen_agent.llm.schema import Message
 from qwen_agent.utils.utils import build_text_completion_prompt
 from openai import OpenAI, APIError, APIConnectionError, APITimeoutError
-from transformers import AutoTokenizer 
+from transformers import AutoTokenizer
 from datetime import datetime
 from qwen_agent.agents.fncall_agent import FnCallAgent
 from qwen_agent.llm import BaseChatModel
@@ -42,22 +61,112 @@ import datetime
 
 
 def today_date():
+    """Get today's date in ISO format.
+
+    Returns:
+        str: Today's date formatted as 'YYYY-MM-DD'.
+    """
     return datetime.date.today().strftime("%Y-%m-%d")
 
+
 class MultiTurnReactAgent(FnCallAgent):
+    """ReAct agent for multi-turn information seeking.
+
+    Implements a Reasoning + Acting loop where the model alternates between
+    thinking about what to do and executing tools until an answer is found.
+
+    The agent manages:
+    - Multi-turn conversation context
+    - Tool calling and result processing
+    - Token limits and timeouts
+    - Retry logic for API failures
+
+    Attributes:
+        llm_generate_cfg (dict): LLM generation parameters (temperature, top_p, etc.)
+        llm_local_path (str): Path to model for tokenizer loading
+        model (str): Model name for API calls
+
+    Configuration:
+        Required environment variables:
+        - MODEL_PATH: Path to model weights
+        - API keys for tools (SERPER_KEY_ID, JINA_API_KEYS, etc.)
+
+        Optional environment variables:
+        - MAX_LLM_CALL_PER_RUN: Max LLM calls per query (default: 100)
+        - TIMEOUT_MINUTES: Query timeout in minutes (default: 150)
+
+    Example:
+        >>> from react_agent import MultiTurnReactAgent
+        >>> llm_cfg = {
+        ...     'model': '/path/to/model',
+        ...     'generate_cfg': {'temperature': 0.85}
+        ... }
+        >>> agent = MultiTurnReactAgent(llm=llm_cfg)
+        >>> result = agent._run(
+        ...     {'item': {'question': 'What is Python?', 'answer': ''}},
+        ...     model='deepresearch-30b'
+        ... )
+        >>> print(result['prediction'])
+
+    See Also:
+        - prompt.py: System prompt and tool definitions
+        - run_multi_react.py: Parallel execution runner
+    """
+
     def __init__(self,
                  function_list: Optional[List[Union[str, Dict, BaseTool]]] = None,
                  llm: Optional[Union[Dict, BaseChatModel]] = None,
                  **kwargs):
+        """Initialize the MultiTurnReactAgent.
 
+        Args:
+            function_list: Optional list of tools to use. Not currently used.
+            llm: Dictionary containing model configuration with keys:
+                - 'model': Path to model weights for tokenizer
+                - 'generate_cfg': Generation parameters (temperature, top_p, etc.)
+            **kwargs: Additional arguments passed to parent class.
+        """
         self.llm_generate_cfg = llm["generate_cfg"]
         self.llm_local_path = llm["model"]
 
-    def sanity_check_output(self, content):
+    def sanity_check_output(self, content: str) -> bool:
+        """Check if model output contains required thinking tags.
+
+        Args:
+            content: The model's response text.
+
+        Returns:
+            True if content contains both <think> and </think> tags.
+        """
         return "<think>" in content and "</think>" in content
     
-    def call_server(self, msgs, planning_port, max_tries=10):
-        
+    def call_server(self, msgs: List[Dict], planning_port: int, max_tries: int = 10) -> str:
+        """Send messages to vLLM server and get completion.
+
+        Makes an API call to the vLLM server with retry logic and exponential
+        backoff for transient failures.
+
+        Args:
+            msgs: List of message dictionaries with 'role' and 'content' keys.
+                Example: [{"role": "user", "content": "Hello"}]
+            planning_port: Port number of the vLLM server (6001-6008).
+            max_tries: Maximum number of retry attempts for transient failures.
+
+        Returns:
+            The content of the model's response as a string.
+
+        Raises:
+            Returns error string if unable to connect after all retries.
+
+        Example:
+            >>> agent = MultiTurnReactAgent(llm=config)
+            >>> response = agent.call_server(
+            ...     [{"role": "user", "content": "What is 2+2?"}],
+            ...     planning_port=6001
+            ... )
+            >>> print(response)
+            '<think>Simple math</think><answer>4</answer>'
+        """
         openai_api_key = "EMPTY"
         openai_api_base = f"http://127.0.0.1:{planning_port}/v1"
 
@@ -109,21 +218,74 @@ class MultiTurnReactAgent(FnCallAgent):
         
         return f"vllm server error!!!"
 
-    def count_tokens(self, messages):
-        tokenizer = AutoTokenizer.from_pretrained(self.llm_local_path) 
+    def count_tokens(self, messages: List[Dict]) -> int:
+        """Count tokens in a conversation using the model's tokenizer.
+
+        Args:
+            messages: List of message dictionaries with 'role' and 'content'.
+
+        Returns:
+            Total number of tokens in the formatted conversation.
+
+        Example:
+            >>> messages = [
+            ...     {"role": "system", "content": "You are helpful."},
+            ...     {"role": "user", "content": "Hello!"}
+            ... ]
+            >>> token_count = agent.count_tokens(messages)
+            >>> print(f"Tokens: {token_count}")
+        """
+        tokenizer = AutoTokenizer.from_pretrained(self.llm_local_path)
         full_prompt = tokenizer.apply_chat_template(messages, tokenize=False)
         tokens = tokenizer(full_prompt, return_tensors="pt")
         token_count = len(tokens["input_ids"][0])
-        
+
         return token_count
 
-    def _run(self, data: str, model: str, **kwargs) -> List[List[Message]]:
-        self.model=model
+    def _run(self, data: dict, model: str, **kwargs) -> dict:
+        """Process a single query through the ReAct loop.
+
+        Main execution method that implements the ReAct paradigm. The agent
+        iteratively reasons about the question, calls tools to gather information,
+        and synthesizes an answer.
+
+        Args:
+            data: Query data containing:
+                - item.question: The user's question
+                - item.answer: Expected answer (for evaluation)
+                - planning_port: vLLM server port to use
+            model: Model identifier for the LLM service
+
+        Returns:
+            Dictionary containing:
+                - question: Original question
+                - answer: Expected answer
+                - messages: Full conversation history
+                - prediction: Agent's final answer
+                - termination: How the query ended ('answer', 'timeout', etc.)
+
+        Note:
+            - Maximum context is 110K tokens
+            - Timeout is 150 minutes
+            - Maximum LLM calls determined by MAX_LLM_CALL_PER_RUN
+
+        Example:
+            >>> result = agent._run(
+            ...     {
+            ...         'item': {'question': 'What is ML?', 'answer': ''},
+            ...         'planning_port': 6001
+            ...     },
+            ...     model='deepresearch-30b'
+            ... )
+            >>> print(result['termination'])
+            'answer'
+        """
+        self.model = model
         try:
             question = data['item']['question']
-        except: 
-            raw_msg = data['item']['messages'][1]["content"] 
-            question = raw_msg.split("User:")[1].strip() if "User:" in raw_msg else raw_msg 
+        except:
+            raw_msg = data['item']['messages'][1]["content"]
+            question = raw_msg.split("User:")[1].strip() if "User:" in raw_msg else raw_msg
 
         start_time = time.time()
         planning_port = data['planning_port']
@@ -225,7 +387,31 @@ class MultiTurnReactAgent(FnCallAgent):
         }
         return result
 
-    def custom_call_tool(self, tool_name: str, tool_args: dict, **kwargs):
+    def custom_call_tool(self, tool_name: str, tool_args: dict, **kwargs) -> str:
+        """Execute a tool call with the given arguments.
+
+        Routes tool calls to the appropriate tool implementation and handles
+        special cases like file parsing and Python interpretation.
+
+        Args:
+            tool_name: Name of the tool to call (e.g., 'search', 'visit', 'parse_file').
+            tool_args: Dictionary of arguments to pass to the tool.
+            **kwargs: Additional keyword arguments passed to the tool.
+
+        Returns:
+            String result from the tool execution, or error message if tool not found.
+
+        Example:
+            >>> result = agent.custom_call_tool(
+            ...     'search',
+            ...     {'query': ['Python tutorials']}
+            ... )
+            >>> print(result)
+            'A Google search for "Python tutorials" found 10 results...'
+
+        Note:
+            File parser tool expects files in './eval_data/file_corpus' directory.
+        """
         if tool_name in TOOL_MAP:
             tool_args["params"] = tool_args
             if "python" in tool_name.lower():

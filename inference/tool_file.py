@@ -1,11 +1,22 @@
-"""
-input:
-    - query/goal: str
-    - Docs: List[file]/List[url]
-    - file type: 'pdf', 'docx', 'pptx', 'txt', 'html', 'csv', 'tsv', 'xlsx', 'xls', 'doc', 'zip', '.mp4', '.mov', '.avi', '.mkv', '.webm', '.mp3', '.wav', '.aac', '.ogg', '.flac'
-output:
-    - answer: str
-    - useful_information: str
+"""File Parser Tool for DeepResearch.
+
+This module provides document parsing capabilities for various file formats
+including PDF, DOCX, PPTX, TXT, HTML, CSV, XLSX, and multimedia files.
+
+Supported file types:
+    - Documents: pdf, docx, pptx, txt, html, doc
+    - Data: csv, tsv, xlsx, xls
+    - Archives: zip
+    - Video: mp4, mov, avi, mkv, webm
+    - Audio: mp3, wav, aac, ogg, flac
+
+Example:
+    >>> from tool_file import FileParser
+    >>> parser = FileParser()
+    >>> result = await parser.call(
+    ...     {"files": ["document.pdf"]},
+    ...     file_root_path="./eval_data/file_corpus"
+    ... )
 """
 import sys
 import os
@@ -53,8 +64,22 @@ Please process the following file content and user goal to extract relevant info
 """.strip()
 
 
-async def file_parser(params, **kwargs):
-    """Parse files with automatic path resolution"""
+async def file_parser(params: dict, **kwargs) -> List:
+    """Parse files with automatic path resolution.
+
+    Resolves file paths (local or URL) and parses each file using
+    SingleFileParser. Results are compressed if they exceed token limits.
+
+    Args:
+        params: Dictionary containing 'files' key with list of file paths/URLs.
+        **kwargs: Additional arguments passed to SingleFileParser.
+
+    Returns:
+        List of parsed file contents, or compressed version if too large.
+
+    Example:
+        >>> result = await file_parser({'files': ['report.pdf', 'data.csv']})
+    """
     urls = params.get('files', [])
     if isinstance(urls, str):
         urls = [urls]
@@ -97,6 +122,32 @@ async def file_parser(params, **kwargs):
 
 # @register_tool("file_parser")
 class FileParser(BaseTool):
+    """Parse multiple file types for content extraction.
+
+    This tool handles parsing of various document, data, and multimedia formats.
+    Files are resolved relative to a specified root path.
+
+    Attributes:
+        name (str): Tool identifier ('parse_file').
+        description (str): Human-readable description for the LLM.
+        parameters (list): Parameter schema for the tool.
+
+    Configuration:
+        Requires DASHSCOPE_API_KEY for IDP parsing service.
+
+    Example:
+        >>> parser = FileParser()
+        >>> result = await parser.call(
+        ...     {"files": ["report.pdf", "data.xlsx"]},
+        ...     file_root_path="./eval_data/file_corpus"
+        ... )
+
+    Note:
+        - Audio files (.mp3) are processed by VideoAgent
+        - Other files are processed by SingleFileParser
+        - Results are truncated to 30000 characters
+    """
+
     name = "parse_file"
     description = "This is a tool that can be used to parse multiple user uploaded local files such as PDF, DOCX, PPTX, TXT, CSV, XLSX, DOC, ZIP, MP4, MP3."
     parameters = [
@@ -109,7 +160,22 @@ class FileParser(BaseTool):
         }
     ]
 
-    async def call(self, params, file_root_path):
+    async def call(self, params: dict, file_root_path: str) -> List:
+        """Parse specified files and return their contents.
+
+        Args:
+            params: Dictionary containing 'files' key with list of filenames.
+            file_root_path: Root directory where files are located.
+
+        Returns:
+            List of parsed content strings for each file.
+
+        Example:
+            >>> result = await parser.call(
+            ...     {"files": ["document.pdf"]},
+            ...     file_root_path="./data"
+            ... )
+        """
         file_name = params["files"]
         outputs = []
         

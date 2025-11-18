@@ -1,3 +1,17 @@
+"""Web Search Tool for DeepResearch.
+
+This module provides a tool for performing web searches using the Serper.dev API.
+It supports batch searching with multiple queries and automatic locale detection
+for Chinese content.
+
+Example:
+    >>> from tool_search import Search
+    >>> search = Search()
+    >>> results = search.call({"query": ["Python tutorials"]})
+    >>> print(results)
+    'A Google search for "Python tutorials" found 10 results...'
+"""
+
 import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Union
@@ -12,11 +26,36 @@ import json
 import os
 
 
-SERPER_KEY=os.environ.get('SERPER_KEY_ID')
+SERPER_KEY = os.environ.get('SERPER_KEY_ID')
 
 
 @register_tool("search", allow_overwrite=True)
 class Search(BaseTool):
+    """Perform web searches using the Serper.dev API.
+
+    This tool queries Google Search and returns formatted results with
+    titles, URLs, snippets, and dates.
+
+    Attributes:
+        name (str): Tool identifier for agent use.
+        description (str): Human-readable description for the LLM.
+        parameters (dict): JSON schema defining expected input format.
+
+    Configuration:
+        Requires SERPER_KEY_ID environment variable.
+
+    Example:
+        >>> search = Search()
+        >>> results = search.call({"query": ["Python tutorials"]})
+        >>> print(results)
+        'A Google search for "Python tutorials" found 10 results...'
+
+    Note:
+        - Chinese queries automatically use China locale
+        - Maximum 10 results per query
+        - Results are separated by "=======" for multiple queries
+    """
+
     name = "search"
     description = "Performs batched web searches: supply an array 'query'; the tool retrieves the top 10 results for each query in one call."
     parameters = {
@@ -34,8 +73,26 @@ class Search(BaseTool):
     }
 
     def __init__(self, cfg: Optional[dict] = None):
+        """Initialize the Search tool.
+
+        Args:
+            cfg: Optional configuration dictionary.
+        """
         super().__init__(cfg)
-    def google_search_with_serp(self, query: str):
+
+    def google_search_with_serp(self, query: str) -> str:
+        """Execute a Google search using the Serper.dev API.
+
+        Args:
+            query: The search query string.
+
+        Returns:
+            Formatted search results as markdown string with titles, URLs,
+            dates, and snippets. Returns error message if search fails.
+
+        Note:
+            Automatically detects Chinese characters and adjusts locale.
+        """
         def contains_chinese_basic(text: str) -> bool:
             return any('\u4E00' <= char <= '\u9FFF' for char in text)
         conn = http.client.HTTPSConnection("google.serper.dev")
@@ -104,28 +161,53 @@ class Search(BaseTool):
         except:
             return f"No results found for '{query}'. Try with a more general query."
 
+    def search_with_serp(self, query: str) -> str:
+        """Wrapper method for google_search_with_serp.
 
-    
-    def search_with_serp(self, query: str):
+        Args:
+            query: The search query string.
+
+        Returns:
+            Formatted search results.
+        """
         result = self.google_search_with_serp(query)
         return result
 
     def call(self, params: Union[str, dict], **kwargs) -> str:
+        """Execute search query.
+
+        Args:
+            params: Dictionary containing 'query' key with list of search strings.
+                Example: {"query": ["best restaurants NYC", "food reviews"]}
+
+        Returns:
+            Formatted search results as markdown string.
+            Each result includes: title, URL, date (if available), snippet.
+            Multiple query results are separated by "=======".
+
+        Raises:
+            Returns error message if params format is invalid.
+
+        Example:
+            >>> search = Search()
+            >>> result = search.call({"query": ["Python tutorials"]})
+            >>> print(result)
+        """
         try:
             query = params["query"]
         except:
             return "[Search] Invalid request format: Input must be a JSON object containing 'query' field"
-        
+
         if isinstance(query, str):
-            # 单个查询
+            # Single query
             response = self.search_with_serp(query)
         else:
-            # 多个查询
+            # Multiple queries
             assert isinstance(query, List)
             responses = []
             for q in query:
                 responses.append(self.search_with_serp(q))
             response = "\n=======\n".join(responses)
-            
+
         return response
 

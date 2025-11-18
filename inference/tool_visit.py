@@ -1,3 +1,17 @@
+"""Web Page Visit Tool for DeepResearch.
+
+This module provides a tool for fetching and summarizing web page content using
+the Jina.ai API. It extracts relevant information based on a user-specified goal.
+
+Example:
+    >>> from tool_visit import Visit
+    >>> visit = Visit()
+    >>> result = visit.call({
+    ...     "url": "https://example.com",
+    ...     "goal": "Find the main topic"
+    ... })
+"""
+
 import json
 import os
 import signal
@@ -6,11 +20,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Union
 import requests
 from qwen_agent.tools.base import BaseTool, register_tool
-from prompt import EXTRACTOR_PROMPT 
+from prompt import EXTRACTOR_PROMPT
 from openai import OpenAI
 import random
 from urllib.parse import urlparse, unquote
-import time 
+import time
 from transformers import AutoTokenizer
 import tiktoken
 
@@ -22,12 +36,21 @@ JINA_API_KEYS = os.getenv("JINA_API_KEYS", "")
 
 @staticmethod
 def truncate_to_tokens(text: str, max_tokens: int = 95000) -> str:
+    """Truncate text to a maximum number of tokens.
+
+    Args:
+        text: The text to truncate.
+        max_tokens: Maximum number of tokens to keep.
+
+    Returns:
+        Truncated text if exceeds max_tokens, otherwise original text.
+    """
     encoding = tiktoken.get_encoding("cl100k_base")
-    
+
     tokens = encoding.encode(text)
     if len(tokens) <= max_tokens:
         return text
-    
+
     truncated_tokens = tokens[:max_tokens]
     return encoding.decode(truncated_tokens)
 
@@ -38,10 +61,44 @@ OSS_JSON_FORMAT = """# Response Formats
 
 @register_tool('visit', allow_overwrite=True)
 class Visit(BaseTool):
-    # The `description` tells the agent the functionality of this tool.
+    """Visit webpage(s) and extract goal-oriented summaries.
+
+    This tool fetches web page content using the Jina.ai API and uses an LLM
+    to extract relevant information based on a specified goal.
+
+    Attributes:
+        name (str): Tool identifier for agent use.
+        description (str): Human-readable description for the LLM.
+        parameters (dict): JSON schema defining expected input format.
+
+    Configuration:
+        Requires environment variables:
+        - JINA_API_KEYS: API key for Jina.ai web reader
+        - API_KEY: OpenAI-compatible API key for summarization
+        - API_BASE: Base URL for summarization API
+        - SUMMARY_MODEL_NAME: Model name for summarization
+
+        Optional environment variables:
+        - VISIT_SERVER_TIMEOUT: Request timeout in seconds (default: 200)
+        - WEBCONTENT_MAXLENGTH: Max content length (default: 150000)
+
+    Example:
+        >>> visit = Visit()
+        >>> result = visit.call({
+        ...     "url": "https://python.org",
+        ...     "goal": "Find Python installation instructions"
+        ... })
+        >>> print(result)
+        'The useful information in https://python.org...'
+
+    Note:
+        - Supports single URL or array of URLs
+        - Content is automatically truncated to 95000 tokens
+        - Returns structured summary with evidence and conclusions
+    """
+
     name = 'visit'
     description = 'Visit webpage(s) and return the summary of the content.'
-    # The `parameters` tell the agent what input parameters the tool has.
     parameters = {
         "type": "object",
         "properties": {
@@ -60,8 +117,26 @@ class Visit(BaseTool):
         },
         "required": ["url", "goal"]
     }
-    # The `call` method is the main function of the tool.
+
     def call(self, params: Union[str, dict], **kwargs) -> str:
+        """Visit webpage(s) and extract goal-relevant information.
+
+        Args:
+            params: Dictionary containing:
+                - url: Single URL string or array of URLs
+                - goal: The goal/purpose of reading the page(s)
+
+        Returns:
+            Formatted summary with evidence and conclusions for each URL.
+            Multiple URLs are separated by "=======".
+
+        Example:
+            >>> visit = Visit()
+            >>> result = visit.call({
+            ...     "url": ["https://python.org", "https://pypi.org"],
+            ...     "goal": "Find package installation methods"
+            ... })
+        """
         try:
             url = params["url"]
             goal = params["goal"]
@@ -95,8 +170,17 @@ class Visit(BaseTool):
         
         print(f'Summary Length {len(response)}; Summary Content {response}')
         return response.strip()
-        
-    def call_server(self, msgs, max_retries=2):
+
+    def call_server(self, msgs: List[Dict], max_retries: int = 2) -> str:
+        """Call LLM server for content summarization.
+
+        Args:
+            msgs: List of message dictionaries for the LLM.
+            max_retries: Maximum number of retry attempts.
+
+        Returns:
+            JSON string with extracted information or empty string on failure.
+        """
         api_key = os.environ.get("API_KEY")
         url_llm = os.environ.get("API_BASE")
         model_name = os.environ.get("SUMMARY_MODEL_NAME", "")

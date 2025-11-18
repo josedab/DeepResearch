@@ -65,6 +65,23 @@ You can directly download the model by following the links below.
   <img width="100%" src="./assets/benchmark.png">
 </p>
 
+## Documentation
+
+Full documentation is available in the [docs/](./docs/) directory.
+
+**Quick Links:**
+- [Installation Guide](./docs/getting-started/installation.md)
+- [Quick Start Tutorial](./docs/getting-started/quickstart.md)
+- [Configuration Reference](./docs/getting-started/configuration.md)
+- [API Reference](./docs/api/agent.md)
+- [Creating Custom Tools](./docs/guides/creating-tools.md)
+
+**Build Documentation Locally:**
+```bash
+pip install mkdocs mkdocs-material mkdocstrings[python]
+mkdocs serve
+```
+
 ## Quick Start
 
 This guide provides instructions for setting up the environment and running inference scripts located in the [inference](./inference/) folder.
