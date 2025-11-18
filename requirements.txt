@@ -186,3 +186,8 @@ xgrammar==0.1.21
 xlsxwriter==3.2.8
 yarl==1.20.1
 zipp==3.23.0
+
+# Observability - OpenTelemetry (optional)
+opentelemetry-api==1.27.0
+opentelemetry-sdk==1.27.0
+opentelemetry-exporter-otlp==1.27.0
