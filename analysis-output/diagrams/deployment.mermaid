@@ -1,0 +1,59 @@
+%% Tongyi DeepResearch - Deployment Architecture
+%% Analysis Commit SHA: d4ace7f898bdb1349ea34df1585bd271bea3ab92
+
+flowchart TB
+    subgraph Client["Client Layer"]
+        CLI[CLI / Scripts]
+        API[API Clients]
+    end
+
+    subgraph Compute["Compute Layer"]
+        subgraph GPU1["GPU 0"]
+            V1[vLLM Server :6001]
+        end
+        subgraph GPU2["GPU 1"]
+            V2[vLLM Server :6002]
+        end
+        subgraph GPU3["GPU 2-7"]
+            VN[vLLM Servers :6003-6008]
+        end
+
+        subgraph Workers["Worker Pool"]
+            W1[Worker 1]
+            W2[Worker 2]
+            WN[Workers 3-30]
+        end
+    end
+
+    subgraph Storage["Storage Layer"]
+        MODEL[(Model Weights<br/>~60GB)]
+        DATA[(Eval Data<br/>JSONL)]
+        OUT[(Output<br/>Results)]
+    end
+
+    subgraph External["External APIs"]
+        SERP[Serper.dev]
+        JINA[Jina.ai]
+        SF[SandboxFusion]
+    end
+
+    CLI --> Workers
+    API --> Workers
+
+    W1 --> V1
+    W2 --> V2
+    WN --> VN
+
+    V1 --> MODEL
+    V2 --> MODEL
+    VN --> MODEL
+
+    DATA --> Workers
+    Workers --> OUT
+
+    Workers --> SERP
+    Workers --> JINA
+    Workers --> SF
+
+    style Workers fill:#e1f5fe
+    style MODEL fill:#fff3e0

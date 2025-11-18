@@ -1,0 +1,81 @@
+%% Tongyi DeepResearch - Data Flow Diagram
+%% Analysis Commit SHA: d4ace7f898bdb1349ea34df1585bd271bea3ab92
+
+sequenceDiagram
+    participant U as User/Dataset
+    participant O as Orchestrator<br/>run_multi_react.py
+    participant A as Agent<br/>MultiTurnReactAgent
+    participant L as vLLM Server
+    participant T as Tools
+    participant E as External APIs
+    participant R as Results
+
+    U->>O: Submit query batch
+    activate O
+
+    loop For each query
+        O->>A: Create task with port assignment
+        activate A
+
+        A->>A: Build system prompt + user message
+        A->>L: Initial request
+        activate L
+        L-->>A: <think>reasoning</think><tool_call>...</tool_call>
+        deactivate L
+
+        loop ReAct Loop (max 100 rounds)
+            alt Tool Call Detected
+                A->>T: Execute tool
+                activate T
+
+                alt Search Tool
+                    T->>E: Serper.dev API call
+                    E-->>T: Search results JSON
+                end
+
+                alt Visit Tool
+                    T->>E: Jina.ai fetch URL
+                    E-->>T: Page content
+                    T->>E: Summarization API
+                    E-->>T: Summary JSON
+                end
+
+                alt Python Tool
+                    T->>E: SandboxFusion execute
+                    E-->>T: stdout/stderr
+                end
+
+                T-->>A: Tool response
+                deactivate T
+
+                A->>A: Append <tool_response>
+                A->>L: Continue conversation
+                activate L
+                L-->>A: Next response
+                deactivate L
+
+            else Answer Detected
+                A->>A: Extract <answer> content
+                Note over A: Termination: answer
+
+            else Token Limit
+                A->>A: Force final answer request
+                A->>L: Request answer
+                L-->>A: Forced answer
+                Note over A: Termination: token_limit
+
+            else Time Limit
+                Note over A: Termination: timeout
+            end
+
+            A->>A: Check termination conditions
+        end
+
+        A-->>O: Return result dict
+        deactivate A
+
+        O->>R: Write to JSONL (thread-safe)
+    end
+
+    O-->>U: Processing complete
+    deactivate O

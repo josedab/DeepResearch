@@ -1,0 +1,69 @@
+%% Tongyi DeepResearch - Tool Ecosystem
+%% Analysis Commit SHA: d4ace7f898bdb1349ea34df1585bd271bea3ab92
+
+flowchart LR
+    subgraph Agent["Agent Core"]
+        TC[Tool Caller]
+    end
+
+    subgraph Tools["Tool Layer"]
+        subgraph Search["Web Search"]
+            S[Search Tool<br/>tool_search.py]
+        end
+
+        subgraph Content["Content Retrieval"]
+            V[Visit Tool<br/>tool_visit.py]
+            SC[Scholar Tool<br/>tool_scholar.py]
+        end
+
+        subgraph Computation["Computation"]
+            PY[Python Interpreter<br/>tool_python.py]
+        end
+
+        subgraph Documents["Document Processing"]
+            FP[File Parser<br/>tool_file.py]
+            subgraph FileTypes["Supported Formats"]
+                PDF[PDF]
+                DOC[DOCX/DOC]
+                PPT[PPTX]
+                XLS[XLSX/CSV]
+                TXT[TXT]
+                ZIP[ZIP]
+                VID[MP4/MP3]
+            end
+        end
+    end
+
+    subgraph External["External Services"]
+        SERP[Serper.dev<br/>Web Search API]
+        JINA[Jina.ai<br/>Web Reader]
+        OAI[OpenAI API<br/>Summarization]
+        GS[Google Scholar<br/>Academic Search]
+        SF[SandboxFusion<br/>Code Sandbox]
+        IDP[Alibaba IDP<br/>Document AI]
+    end
+
+    TC --> S
+    TC --> V
+    TC --> SC
+    TC --> PY
+    TC --> FP
+
+    S --> SERP
+    V --> JINA
+    V --> OAI
+    SC --> GS
+    SC --> SERP
+    PY --> SF
+
+    FP --> IDP
+    FP --> PDF
+    FP --> DOC
+    FP --> PPT
+    FP --> XLS
+    FP --> TXT
+    FP --> ZIP
+    FP --> VID
+
+    style TC fill:#e1f5fe
+    style Tools fill:#f5f5f5

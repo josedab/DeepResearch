@@ -1,0 +1,93 @@
+%% Tongyi DeepResearch - Architecture Overview
+%% Analysis Commit SHA: d4ace7f898bdb1349ea34df1585bd271bea3ab92
+
+flowchart TB
+    subgraph Input["Input Layer"]
+        U[User Query]
+        D[Evaluation Dataset]
+    end
+
+    subgraph Orchestration["Orchestration Layer"]
+        RMR[run_multi_react.py<br/>Parallel Execution]
+        TP[Thread Pool<br/>30 Workers]
+    end
+
+    subgraph Agent["Agent Core"]
+        MRA[MultiTurnReactAgent<br/>react_agent.py]
+
+        subgraph ReActLoop["ReAct Loop"]
+            R[Reason<br/>&lt;think&gt;]
+            A[Act<br/>&lt;tool_call&gt;]
+            O[Observe<br/>&lt;tool_response&gt;]
+            AN[Answer<br/>&lt;answer&gt;]
+        end
+
+        TC[Token Counter]
+        CM[Context Manager]
+    end
+
+    subgraph LLMServing["LLM Serving"]
+        VLLM1[vLLM :6001]
+        VLLM2[vLLM :6002]
+        VLLMN[vLLM :6008]
+        MODEL[(Tongyi-DeepResearch<br/>30.5B MoE)]
+    end
+
+    subgraph Tools["Tool Ecosystem"]
+        SEARCH[Search Tool<br/>Serper.dev API]
+        VISIT[Visit Tool<br/>Jina.ai API]
+        SCHOLAR[Scholar Tool<br/>Google Scholar]
+        PYTHON[Python Interpreter<br/>SandboxFusion]
+        FILE[File Parser<br/>PDF, DOCX, etc.]
+    end
+
+    subgraph External["External Services"]
+        SERPER[Serper.dev]
+        JINA[Jina.ai]
+        GS[Google Scholar]
+        SF[SandboxFusion]
+        DS[Dashscope]
+    end
+
+    subgraph Output["Output Layer"]
+        RESULTS[Results JSONL]
+    end
+
+    U --> RMR
+    D --> RMR
+    RMR --> TP
+    TP --> MRA
+
+    MRA --> R
+    R --> A
+    A --> O
+    O --> R
+    R --> AN
+
+    MRA <--> TC
+    MRA <--> CM
+
+    MRA <--> VLLM1
+    MRA <--> VLLM2
+    MRA <--> VLLMN
+    VLLM1 --- MODEL
+    VLLM2 --- MODEL
+    VLLMN --- MODEL
+
+    A --> SEARCH
+    A --> VISIT
+    A --> SCHOLAR
+    A --> PYTHON
+    A --> FILE
+
+    SEARCH --> SERPER
+    VISIT --> JINA
+    SCHOLAR --> GS
+    PYTHON --> SF
+    FILE --> DS
+
+    AN --> RESULTS
+
+    style MRA fill:#e1f5fe
+    style MODEL fill:#fff3e0
+    style ReActLoop fill:#f3e5f5
