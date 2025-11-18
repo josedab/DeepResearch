@@ -22,6 +22,8 @@ from tool_scholar import *
 from tool_python import *
 from tool_search import *
 from tool_visit import *
+from tool_parser import parse_tool_calls, has_tool_calls, format_tool_responses
+from parallel_executor import ToolExecutor
 
 OBS_START = '<tool_response>'
 OBS_END = '\n</tool_response>'
@@ -36,6 +38,9 @@ TOOL_CLASS = [
     PythonInterpreter(),
 ]
 TOOL_MAP = {tool.name: tool for tool in TOOL_CLASS}
+
+# Create global tool executor for parallel execution
+TOOL_EXECUTOR = ToolExecutor(TOOL_MAP, max_workers=10)
 
 import random
 import datetime
@@ -156,27 +161,31 @@ class MultiTurnReactAgent(FnCallAgent):
                 pos = content.find('<tool_response>')
                 content = content[:pos]
             messages.append({"role": "assistant", "content": content.strip()})
-            if '<tool_call>' in content and '</tool_call>' in content:
-                tool_call = content.split('<tool_call>')[1].split('</tool_call>')[0]
-                try:
-                    if "python" in tool_call.lower():
-                        try:
-                            code_raw=content.split('<tool_call>')[1].split('</tool_call>')[0].split('<code>')[1].split('</code>')[0].strip()
-                            result = TOOL_MAP['PythonInterpreter'].call(code_raw)
-                        except:
-                            result = "[Python Interpreter Error]: Formatting error."
+            # Parse and execute tool calls (supports multiple parallel calls)
+            if has_tool_calls(content):
+                tool_calls = parse_tool_calls(content)
 
+                if tool_calls:
+                    # Execute tools in parallel
+                    results = TOOL_EXECUTOR.execute(tool_calls, **kwargs)
+
+                    # Format the combined response
+                    if len(results) == 1:
+                        # Single tool call - use original format for compatibility
+                        if results[0].get('success', False):
+                            result = results[0].get('result', '')
+                        else:
+                            result = f"[Error] {results[0].get('error', 'Unknown error')}"
+                        result = "<tool_response>\n" + str(result) + "\n</tool_response>"
                     else:
-                        tool_call = json5.loads(tool_call)
-                        tool_name = tool_call.get('name', '')
-                        tool_args = tool_call.get('arguments', {})
-                        result = self.custom_call_tool(tool_name, tool_args)
+                        # Multiple tool calls - use new format
+                        result = format_tool_responses(results)
 
-                except:
-                    result = 'Error: Tool call is not a valid JSON. Tool call must contain a valid "name" and "arguments" field.'
-                result = "<tool_response>\n" + result + "\n</tool_response>"
-                # print(result)
-                messages.append({"role": "user", "content": result})
+                    messages.append({"role": "user", "content": result})
+                else:
+                    # Failed to parse any tool calls
+                    result = "<tool_response>\nError: Tool call is not a valid JSON. Tool call must contain a valid \"name\" and \"arguments\" field.\n</tool_response>"
+                    messages.append({"role": "user", "content": result})
             if '<answer>' in content and '</answer>' in content:
                 termination = 'answer'
                 break

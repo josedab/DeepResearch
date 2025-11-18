@@ -19,6 +19,7 @@ SERPER_KEY=os.environ.get('SERPER_KEY_ID')
 class Search(BaseTool):
     name = "search"
     description = "Performs batched web searches: supply an array 'query'; the tool retrieves the top 10 results for each query in one call."
+    thread_safe = True  # Uses HTTP connections per query, safe for parallel execution
     parameters = {
         "type": "object",
         "properties": {

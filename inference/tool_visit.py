@@ -41,6 +41,7 @@ class Visit(BaseTool):
     # The `description` tells the agent the functionality of this tool.
     name = 'visit'
     description = 'Visit webpage(s) and return the summary of the content.'
+    thread_safe = True  # Uses HTTP/Jina API calls, OpenAI client per call - safe for parallel execution
     # The `parameters` tell the agent what input parameters the tool has.
     parameters = {
         "type": "object",

@@ -14,6 +14,7 @@ SERPER_KEY=os.environ.get('SERPER_KEY_ID')
 class Scholar(BaseTool):
     name = "google_scholar"
     description = "Leverage Google Scholar to retrieve relevant information from academic publications. Accepts multiple queries."
+    thread_safe = True  # Uses HTTP connections per query - safe for parallel execution
     parameters = {
             "type": "object",
             "properties": {

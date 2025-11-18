@@ -27,10 +27,24 @@ print(f"The result is: {np.mean([1,2,3])}")
 {"type": "function", "function": {"name": "parse_file", "description": "This is a tool that can be used to parse multiple user uploaded local files such as PDF, DOCX, PPTX, TXT, CSV, XLSX, DOC, ZIP, MP4, MP3.", "parameters": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}, "description": "The file name of the user uploaded local files to be parsed."}}, "required": ["files"]}}}
 </tools>
 
+You may call multiple tools in a single response when they can run independently.
 For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
 <tool_call>
 {"name": <function-name>, "arguments": <args-json-object>}
 </tool_call>
+
+You can make multiple tool calls like this:
+<tool_call>
+{"name": "search", "arguments": {"query": ["first query"]}}
+</tool_call>
+<tool_call>
+{"name": "search", "arguments": {"query": ["second query"]}}
+</tool_call>
+<tool_call>
+{"name": "google_scholar", "arguments": {"query": ["academic query"]}}
+</tool_call>
+
+When you need information from multiple independent sources, call all the relevant tools in a single response for faster results.
 
 Current date: """
 

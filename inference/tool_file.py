@@ -99,6 +99,7 @@ async def file_parser(params, **kwargs):
 class FileParser(BaseTool):
     name = "parse_file"
     description = "This is a tool that can be used to parse multiple user uploaded local files such as PDF, DOCX, PPTX, TXT, CSV, XLSX, DOC, ZIP, MP4, MP3."
+    thread_safe = False  # Uses asyncio.run() wrapper, file I/O - not safe for parallel execution
     parameters = [
         {
             'name': 'files',
