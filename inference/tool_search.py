@@ -10,6 +10,7 @@ import http.client
 import json
 
 import os
+from exceptions import ToolValidationError, ToolExecutionError, ToolTimeoutError
 
 
 SERPER_KEY=os.environ.get('SERPER_KEY_ID')
@@ -101,8 +102,10 @@ class Search(BaseTool):
 
             content = f"A Google search for '{query}' found {len(web_snippets)} results:\n\n## Web Results\n" + "\n\n".join(web_snippets)
             return content
-        except:
-            return f"No results found for '{query}'. Try with a more general query."
+        except KeyError as e:
+            return f"[Error TOOL_EXEC_ERROR] Tool 'search' failed: No results found for '{query}'. Missing key: {e}"
+        except Exception as e:
+            return f"[Error TOOL_EXEC_ERROR] Tool 'search' failed: {str(e)}"
 
 
     
@@ -112,9 +115,13 @@ class Search(BaseTool):
 
     def call(self, params: Union[str, dict], **kwargs) -> str:
         try:
+            if isinstance(params, str):
+                params = json.loads(params)
             query = params["query"]
-        except:
-            return "[Search] Invalid request format: Input must be a JSON object containing 'query' field"
+        except json.JSONDecodeError as e:
+            return f"[Error TOOL_VALIDATION] Invalid parameters for 'search': JSON parse error - {str(e)}"
+        except (KeyError, TypeError) as e:
+            return f"[Error TOOL_VALIDATION] Invalid parameters for 'search': Input must be a JSON object containing 'query' field"
         
         if isinstance(query, str):
             # 单个查询

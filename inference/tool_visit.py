@@ -6,13 +6,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Union
 import requests
 from qwen_agent.tools.base import BaseTool, register_tool
-from prompt import EXTRACTOR_PROMPT 
+from prompt import EXTRACTOR_PROMPT
 from openai import OpenAI
 import random
 from urllib.parse import urlparse, unquote
-import time 
+import time
 from transformers import AutoTokenizer
 import tiktoken
+from exceptions import ToolValidationError, ToolExecutionError, ToolTimeoutError
 
 VISIT_SERVER_TIMEOUT = int(os.getenv("VISIT_SERVER_TIMEOUT", 200))
 WEBCONTENT_MAXLENGTH = int(os.getenv("WEBCONTENT_MAXLENGTH", 150000))
@@ -63,10 +64,14 @@ class Visit(BaseTool):
     # The `call` method is the main function of the tool.
     def call(self, params: Union[str, dict], **kwargs) -> str:
         try:
+            if isinstance(params, str):
+                params = json.loads(params)
             url = params["url"]
             goal = params["goal"]
-        except:
-            return "[Visit] Invalid request format: Input must be a JSON object containing 'url' and 'goal' fields"
+        except json.JSONDecodeError as e:
+            return f"[Error TOOL_VALIDATION] Invalid parameters for 'visit': JSON parse error - {str(e)}"
+        except (KeyError, TypeError) as e:
+            return f"[Error TOOL_VALIDATION] Invalid parameters for 'visit': Input must be a JSON object containing 'url' and 'goal' fields"
 
         start_time = time.time()
         
@@ -115,11 +120,11 @@ class Visit(BaseTool):
                 if content:
                     try:
                         json.loads(content)
-                    except:
-                        # extract json from string 
+                    except json.JSONDecodeError:
+                        # extract json from string
                         left = content.find('{')
-                        right = content.rfind('}') 
-                        if left != -1 and right != -1 and left <= right: 
+                        right = content.rfind('}')
+                        if left != -1 and right != -1 and left <= right:
                             content = content[left:right+1]
                     return content
             except Exception as e:
@@ -227,7 +232,7 @@ class Visit(BaseTool):
                 try:
                     raw = json.loads(raw)
                     break
-                except:
+                except (json.JSONDecodeError, TypeError) as e:
                     raw = summary_page_func(messages, max_retries=max_retries)
                     parse_retry_times += 1
             

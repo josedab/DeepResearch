@@ -5,6 +5,7 @@ from typing import Union, List
 from qwen_agent.tools.base import BaseTool, register_tool
 from concurrent.futures import ThreadPoolExecutor
 import http.client
+from exceptions import ToolValidationError, ToolExecutionError, ToolTimeoutError
 
 
 SERPER_KEY=os.environ.get('SERPER_KEY_ID')
@@ -87,8 +88,10 @@ class Scholar(BaseTool):
 
             content = f"A Google scholar for '{query}' found {len(web_snippets)} results:\n\n## Scholar Results\n" + "\n\n".join(web_snippets)
             return content
-        except:
-            return f"No results found for '{query}'. Try with a more general query."
+        except KeyError as e:
+            return f"[Error TOOL_EXEC_ERROR] Tool 'google_scholar' failed: No results found for '{query}'. Missing key: {e}"
+        except Exception as e:
+            return f"[Error TOOL_EXEC_ERROR] Tool 'google_scholar' failed: {str(e)}"
 
 
     def call(self, params: Union[str, dict], **kwargs) -> str:
@@ -96,8 +99,10 @@ class Scholar(BaseTool):
         try:
             params = self._verify_json_format_args(params)
             query = params["query"]
-        except:
-            return "[google_scholar] Invalid request format: Input must be a JSON object containing 'query' field"
+        except json.JSONDecodeError as e:
+            return f"[Error TOOL_VALIDATION] Invalid parameters for 'google_scholar': JSON parse error - {str(e)}"
+        except (KeyError, TypeError, ValueError) as e:
+            return f"[Error TOOL_VALIDATION] Invalid parameters for 'google_scholar': Input must be a JSON object containing 'query' field"
         
         if isinstance(query, str):
             response = self.google_scholar_with_serp(query)

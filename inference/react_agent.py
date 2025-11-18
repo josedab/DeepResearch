@@ -5,7 +5,7 @@ from typing import Dict, Iterator, List, Literal, Optional, Tuple, Union
 from qwen_agent.llm.schema import Message
 from qwen_agent.utils.utils import build_text_completion_prompt
 from openai import OpenAI, APIError, APIConnectionError, APITimeoutError
-from transformers import AutoTokenizer 
+from transformers import AutoTokenizer
 from datetime import datetime
 from qwen_agent.agents.fncall_agent import FnCallAgent
 from qwen_agent.llm import BaseChatModel
@@ -22,6 +22,19 @@ from tool_scholar import *
 from tool_python import *
 from tool_search import *
 from tool_visit import *
+from exceptions import (
+    DeepResearchError,
+    ToolNotFoundError,
+    ToolExecutionError,
+    ToolValidationError,
+    LLMConnectionError,
+    LLMTimeoutError,
+    LLMResponseError,
+    QueryTimeoutError,
+    QueryCallLimitError,
+    TokenLimitError,
+    format_error_for_llm,
+)
 
 OBS_START = '<tool_response>'
 OBS_END = '\n</tool_response>'
@@ -93,21 +106,29 @@ class MultiTurnReactAgent(FnCallAgent):
                 else:
                     print(f"Warning: Attempt {attempt + 1} received an empty response.")
 
-            except (APIError, APIConnectionError, APITimeoutError) as e:
-                print(f"Error: Attempt {attempt + 1} failed with an API or network error: {e}")
+            except APIConnectionError as e:
+                print(f"Error: Attempt {attempt + 1} failed with a connection error: {e}")
+                if attempt == max_tries - 1:
+                    raise LLMConnectionError(f"127.0.0.1:{planning_port}")
+            except APITimeoutError as e:
+                print(f"Error: Attempt {attempt + 1} failed with a timeout error: {e}")
+                if attempt == max_tries - 1:
+                    raise LLMTimeoutError(600)
+            except APIError as e:
+                print(f"Error: Attempt {attempt + 1} failed with an API error: {e}")
             except Exception as e:
                 print(f"Error: Attempt {attempt + 1} failed with an unexpected error: {e}")
 
             if attempt < max_tries - 1:
                 sleep_time = base_sleep_time * (2 ** attempt) + random.uniform(0, 1)
-                sleep_time = min(sleep_time, 30) 
-                
+                sleep_time = min(sleep_time, 30)
+
                 print(f"Retrying in {sleep_time:.2f} seconds...")
                 time.sleep(sleep_time)
             else:
                 print("Error: All retry attempts have been exhausted. The call has failed.")
-        
-        return f"vllm server error!!!"
+
+        raise LLMResponseError("All retry attempts exhausted")
 
     def count_tokens(self, messages):
         tokenizer = AutoTokenizer.from_pretrained(self.llm_local_path) 
@@ -121,9 +142,9 @@ class MultiTurnReactAgent(FnCallAgent):
         self.model=model
         try:
             question = data['item']['question']
-        except: 
-            raw_msg = data['item']['messages'][1]["content"] 
-            question = raw_msg.split("User:")[1].strip() if "User:" in raw_msg else raw_msg 
+        except (KeyError, TypeError, IndexError):
+            raw_msg = data['item']['messages'][1]["content"]
+            question = raw_msg.split("User:")[1].strip() if "User:" in raw_msg else raw_msg
 
         start_time = time.time()
         planning_port = data['planning_port']
@@ -163,8 +184,10 @@ class MultiTurnReactAgent(FnCallAgent):
                         try:
                             code_raw=content.split('<tool_call>')[1].split('</tool_call>')[0].split('<code>')[1].split('</code>')[0].strip()
                             result = TOOL_MAP['PythonInterpreter'].call(code_raw)
-                        except:
-                            result = "[Python Interpreter Error]: Formatting error."
+                        except (IndexError, KeyError) as e:
+                            result = f"[Error TOOL_VALIDATION] Invalid parameters for 'PythonInterpreter': Code formatting error - {str(e)}"
+                        except DeepResearchError as e:
+                            result = format_error_for_llm(e)
 
                     else:
                         tool_call = json5.loads(tool_call)
@@ -172,8 +195,14 @@ class MultiTurnReactAgent(FnCallAgent):
                         tool_args = tool_call.get('arguments', {})
                         result = self.custom_call_tool(tool_name, tool_args)
 
-                except:
-                    result = 'Error: Tool call is not a valid JSON. Tool call must contain a valid "name" and "arguments" field.'
+                except json.JSONDecodeError as e:
+                    result = f'[Error TOOL_VALIDATION] Invalid parameters for \'tool_call\': JSON parse error - {str(e)}'
+                except ValueError as e:
+                    result = f'[Error TOOL_VALIDATION] Invalid parameters for \'tool_call\': {str(e)}'
+                except DeepResearchError as e:
+                    result = format_error_for_llm(e)
+                except Exception as e:
+                    result = f'[Error TOOL_EXEC_ERROR] Tool call failed: {str(e)}'
                 result = "<tool_response>\n" + result + "\n</tool_response>"
                 # print(result)
                 messages.append({"role": "user", "content": result})
@@ -226,13 +255,16 @@ class MultiTurnReactAgent(FnCallAgent):
         return result
 
     def custom_call_tool(self, tool_name: str, tool_args: dict, **kwargs):
-        if tool_name in TOOL_MAP:
+        if tool_name not in TOOL_MAP:
+            raise ToolNotFoundError(tool_name)
+
+        try:
             tool_args["params"] = tool_args
             if "python" in tool_name.lower():
                 result = TOOL_MAP['PythonInterpreter'].call(tool_args)
             elif tool_name == "parse_file":
                 params = {"files": tool_args["files"]}
-                
+
                 raw_result = asyncio.run(TOOL_MAP[tool_name].call(params, file_root_path="./eval_data/file_corpus"))
                 result = raw_result
 
@@ -243,5 +275,12 @@ class MultiTurnReactAgent(FnCallAgent):
                 result = raw_result
             return result
 
-        else:
-            return f"Error: Tool {tool_name} not found"
+        except DeepResearchError:
+            raise  # Re-raise our errors
+        except json.JSONDecodeError as e:
+            raise ToolValidationError(tool_name, f"Invalid JSON: {e}")
+        except TimeoutError as e:
+            from exceptions import ToolTimeoutError
+            raise ToolTimeoutError(tool_name, 60)
+        except Exception as e:
+            raise ToolExecutionError(tool_name, str(e))
