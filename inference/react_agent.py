@@ -23,18 +23,73 @@ from tool_python import *
 from tool_search import *
 from tool_visit import *
 
+# Caching imports
+from cache import (
+    CacheManager, InMemoryCache, RedisCache,
+    CachedSearch, CachedVisit, CacheMetrics, TokenizerCache
+)
+
 OBS_START = '<tool_response>'
 OBS_END = '\n</tool_response>'
 
 MAX_LLM_CALL_PER_RUN = int(os.getenv('MAX_LLM_CALL_PER_RUN', 100))
 
-TOOL_CLASS = [
-    FileParser(),
-    Scholar(),
-    Visit(),
-    Search(),
-    PythonInterpreter(),
-]
+# Cache configuration
+CACHE_ENABLED = os.getenv('CACHE_ENABLED', 'true').lower() == 'true'
+CACHE_BACKEND = os.getenv('CACHE_BACKEND', 'memory')
+CACHE_MAX_SIZE = int(os.getenv('CACHE_MAX_SIZE', 10000))
+CACHE_SEARCH_TTL = int(os.getenv('CACHE_SEARCH_TTL', 3600))
+CACHE_WEBPAGE_TTL = int(os.getenv('CACHE_WEBPAGE_TTL', 1800))
+
+# Initialize cache if enabled
+cache_manager = None
+cache_metrics = None
+
+if CACHE_ENABLED:
+    cache_metrics = CacheMetrics()
+
+    if CACHE_BACKEND == 'redis':
+        redis_host = os.getenv('CACHE_REDIS_HOST', 'localhost')
+        redis_port = int(os.getenv('CACHE_REDIS_PORT', 6379))
+        redis_db = int(os.getenv('CACHE_REDIS_DB', 0))
+        redis_password = os.getenv('CACHE_REDIS_PASSWORD', None)
+
+        try:
+            cache_backend = RedisCache(
+                host=redis_host,
+                port=redis_port,
+                db=redis_db,
+                password=redis_password if redis_password else None
+            )
+            print(f"[Cache] Using Redis backend at {redis_host}:{redis_port}")
+        except Exception as e:
+            print(f"[Cache] Failed to connect to Redis: {e}. Falling back to in-memory cache.")
+            cache_backend = InMemoryCache(max_size=CACHE_MAX_SIZE)
+    else:
+        cache_backend = InMemoryCache(max_size=CACHE_MAX_SIZE)
+        print(f"[Cache] Using in-memory backend with max_size={CACHE_MAX_SIZE}")
+
+    cache_manager = CacheManager(cache_backend, metrics=cache_metrics)
+
+    # Create tools with caching
+    TOOL_CLASS = [
+        FileParser(),
+        Scholar(),
+        CachedVisit(cache_manager, ttl=CACHE_WEBPAGE_TTL),
+        CachedSearch(cache_manager, ttl=CACHE_SEARCH_TTL),
+        PythonInterpreter(),
+    ]
+else:
+    # Create tools without caching
+    TOOL_CLASS = [
+        FileParser(),
+        Scholar(),
+        Visit(),
+        Search(),
+        PythonInterpreter(),
+    ]
+    print("[Cache] Caching is disabled")
+
 TOOL_MAP = {tool.name: tool for tool in TOOL_CLASS}
 
 import random
@@ -110,11 +165,12 @@ class MultiTurnReactAgent(FnCallAgent):
         return f"vllm server error!!!"
 
     def count_tokens(self, messages):
-        tokenizer = AutoTokenizer.from_pretrained(self.llm_local_path) 
+        # Use cached tokenizer to avoid reloading
+        tokenizer = TokenizerCache.get(self.llm_local_path)
         full_prompt = tokenizer.apply_chat_template(messages, tokenize=False)
         tokens = tokenizer(full_prompt, return_tensors="pt")
         token_count = len(tokens["input_ids"][0])
-        
+
         return token_count
 
     def _run(self, data: str, model: str, **kwargs) -> List[List[Message]]:
